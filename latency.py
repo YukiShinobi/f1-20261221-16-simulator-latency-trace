@@ -55,6 +55,9 @@ def trace(inputs, frames, budget_us, period_us):
 
     frame_ids, stalls = set(), []
     last = None
+    latest_visible = None
+    stale_presentations = []
+    displayed_age = []
     for frame, key, physics, submit, present in rows(
             frames, "frame_id input_id physics_us submit_us present_us", hashes):
         if key not in steering or frame in frame_ids:
@@ -73,6 +76,15 @@ def trace(inputs, frames, budget_us, period_us):
                 stalls.append(dict(after=last[0], before=frame, interval_us=gap,
                                    estimated_skipped_slots=skipped))
         last = frame, end
+        age = end - start
+        displayed_age.append(age)
+        if latest_visible is not None and start < latest_visible["steer_us"]:
+            stale_presentations.append(dict(frame_id=frame, input_id=key,
+                                            newer_input_id=latest_visible["input_id"],
+                                            newer_frame_id=latest_visible["frame_id"],
+                                            input_rewind_us=latest_visible["steer_us"] - start))
+        else:
+            latest_visible = dict(input_id=key, frame_id=frame, steer_us=start)
         if "frame_id" in event:
             event["repeats"] += 1
             continue
@@ -96,7 +108,8 @@ def trace(inputs, frames, budget_us, period_us):
                        peak_us=max(current["peak_us"], event["total_us"]))
     return dict(input_sha256=hashes, budget_us=budget_us, period_us=period_us,
                 events=list(steering.values()), unmatched=missing, over_budget=bursts,
-                frame_gaps=stalls, summary={stage: distribution(
+                frame_gaps=stalls, stale_presentations=stale_presentations,
+                presented_input_age_us=distribution(displayed_age), summary={stage: distribution(
                     [e[stage] for e in steering.values() if stage in e]) for stage in STAGES})
 
 
@@ -123,6 +136,18 @@ def compare(baseline, candidate):
                 total_delta_us=distribution([d["total_us"] for d in deltas]))
 
 
+def regression_gate(comparison, max_delta_us):
+    """Require paired evidence, no input losses, and bounded per-input regression."""
+    if max_delta_us < 0:
+        raise ValueError("max regression must be nonnegative")
+    paired = comparison["deltas_us"]
+    regressions = [d["input_id"] for d in paired if d["total_us"] > max_delta_us]
+    lost = comparison["lost"]
+    return dict(passed=bool(paired) and not lost and not regressions,
+                paired_count=len(paired), lost=lost, over_limit=regressions,
+                max_delta_us=max_delta_us)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("inputs", type=Path)
@@ -130,16 +155,23 @@ def main():
     parser.add_argument("--budget-us", type=int, required=True)
     parser.add_argument("--period-us", type=int, required=True)
     parser.add_argument("--baseline", type=Path, nargs=2, metavar=("INPUTS", "FRAMES"))
+    parser.add_argument("--max-regression-us", type=int,
+                        help="with --baseline, fail if paired delays exceed this limit or an input disappears")
     args = parser.parse_args()
+    if args.max_regression_us is not None and args.baseline is None:
+        parser.error("--max-regression-us requires --baseline")
     try:
         report = trace(args.inputs, args.frames, args.budget_us, args.period_us)
         if args.baseline:
             ref = trace(*args.baseline, args.budget_us, args.period_us)
             report["comparison"] = compare(ref, report)
+        if args.max_regression_us is not None:
+            report["gate"] = regression_gate(report["comparison"], args.max_regression_us)
         print(json.dumps(report, indent=2))
+        return int("gate" in report and not report["gate"]["passed"])
     except (ValueError, OSError, csv.Error) as exc:
         parser.error(str(exc))
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
