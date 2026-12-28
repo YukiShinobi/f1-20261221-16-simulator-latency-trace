@@ -1,3 +1,5 @@
+> **Portfolio review — 28 December 2026:** The review adds frame-inclusive input age, rollback evidence and a regression gate that fails when pairs or baseline inputs are missing. Run the branch examples to see why a fast submission can still lead to a stale image. Implementation review: [#1](https://github.com/YukiShinobi/f1-20261221-16-simulator-latency-trace/pull/1). GitHub Actions passed for the reviewed heads at the time of this documentation update. Review changes are not part of the default branch until integrated.
+
 # Simulator latency trace
 
 Two steering inputs both take **22 ms** to reach the screen. For B the additional 10 ms comes entirely after submission. For C the same regression splits into 8 ms before submission and 2 ms afterwards.
